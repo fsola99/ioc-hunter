@@ -27,6 +27,9 @@ app = FastAPI(
         "normalised into one report shape and enriched with MITRE ATT&CK mitigations."
     ),
     version=health.VERSION,
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+    openapi_url="/api/openapi.json",
 )
 
 settings = get_settings()

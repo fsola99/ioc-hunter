@@ -83,6 +83,16 @@ class TestHealthEndpoint:
         assert providers["VirusTotal"]["configured"] is False
 
 
+class TestApiDocs:
+    """Contract of the interactive documentation."""
+
+    def test_the_interactive_docs_are_served_under_the_api_prefix(self, client):
+        assert client.get("/api/docs").status_code == 200
+
+    def test_the_schema_the_docs_load_describes_the_lookup_endpoint(self, client):
+        assert "/api/lookup" in client.get("/api/openapi.json").json()["paths"]
+
+
 class TestLookupEndpoint:
     """Contract of `GET /api/lookup`."""
 
