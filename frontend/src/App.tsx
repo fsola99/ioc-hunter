@@ -8,15 +8,24 @@ import { EmptyState } from "./components/EmptyState";
 import { ErrorNotice } from "./components/ErrorNotice";
 import { FactsPanel } from "./components/FactsPanel";
 import { HistoryRail } from "./components/HistoryRail";
+import { KeyPanel } from "./components/KeyPanel";
 import { MatrixView } from "./components/MatrixView";
 import { RelationsPanel } from "./components/RelationsPanel";
 import { SearchBar } from "./components/SearchBar";
 import { VendorTable } from "./components/VendorTable";
 import { VerdictBanner } from "./components/VerdictBanner";
+import { loadKeys, saveKeys, type ProviderKeys, type SavedKeys } from "./keys";
+import { loadTrail, saveTrail, withReport } from "./trail";
 import type { BehaviourReport, RelationsReport, Report, ServiceStatus } from "./types";
 
 type TabId = "engines" | "attack" | "behaviour" | "relations";
 type View = "triage" | "matrix";
+
+/** The saved key that unlocks each provider, by the name the API reports it under. */
+const KEY_BY_PROVIDER: Record<string, keyof ProviderKeys> = {
+  VirusTotal: "virustotal",
+  AbuseIPDB: "abuseipdb",
+};
 
 const TAB_LABELS: Record<TabId, string> = {
   engines: "Engines",
@@ -37,8 +46,12 @@ export function App() {
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<TabId>("engines");
-  const [entries, setEntries] = useState<Report[]>([]);
+  const [entries, setEntries] = useState<Report[]>(loadTrail);
   const [service, setService] = useState<ServiceStatus | null>(null);
+
+  const [savedKeys, setSavedKeys] = useState<SavedKeys>(loadKeys);
+  const [keysOpen, setKeysOpen] = useState(false);
+  const { keys } = savedKeys;
 
   const [behaviour, setBehaviour] = useState<BehaviourReport | null>(null);
   const [relations, setRelations] = useState<RelationsReport | null>(null);
@@ -50,8 +63,9 @@ export function App() {
 
   useEffect(() => {
     api.status().then(setService).catch(() => setService(null));
-    api.history().then(setEntries).catch(() => setEntries([]));
   }, []);
+
+  useEffect(() => saveTrail(entries), [entries]);
 
   const runLookup = useCallback(async (indicator: string) => {
     setView("triage");
@@ -65,47 +79,72 @@ export function App() {
     setTab("engines");
 
     try {
-      const result = await api.lookup(indicator);
+      const result = await api.lookup(indicator, keys);
       setReport(result);
-      setEntries(await api.history());
+      setEntries((current) => withReport(current, result));
     } catch (caught) {
       setReport(null);
       setError(caught instanceof ApiError ? caught : new ApiError(String(caught), 0));
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [keys]);
 
   const loadBehaviour = useCallback(async () => {
     if (!report) return;
     setDemandBusy(true);
     setDemandError(null);
     try {
-      setBehaviour(await api.behaviour(report.indicator));
+      setBehaviour(await api.behaviour(report.indicator, keys));
     } catch (caught) {
       setDemandError(caught instanceof ApiError ? caught.message : String(caught));
     } finally {
       setDemandBusy(false);
     }
-  }, [report]);
+  }, [report, keys]);
 
   const loadRelations = useCallback(async () => {
     if (!report) return;
     setDemandBusy(true);
     setDemandError(null);
     try {
-      setRelations(await api.relations(report.indicator));
+      setRelations(await api.relations(report.indicator, keys));
     } catch (caught) {
       setDemandError(caught instanceof ApiError ? caught.message : String(caught));
     } finally {
       setDemandBusy(false);
     }
-  }, [report]);
+  }, [report, keys]);
 
-  const clearHistory = useCallback(async () => {
-    await api.clearHistory();
-    setEntries([]);
+  const exportTrail = useCallback(async () => {
+    try {
+      const url = URL.createObjectURL(await api.exportCsv(entries));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "ioc-hunter-export.csv";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught : new ApiError(String(caught), 0));
+    }
+  }, [entries]);
+
+  const updateKeys = useCallback((next: SavedKeys) => {
+    saveKeys(next);
+    setSavedKeys(next);
+    setKeysOpen(false);
+    setError((current) => (current?.isKeyProblem ? null : current));
   }, []);
+
+  const providers = (service?.providers ?? []).map((provider) => {
+    const key = KEY_BY_PROVIDER[provider.name];
+    return key && keys[key]
+      ? { ...provider, configured: true, detail: "Using the key saved in this browser." }
+      : provider;
+  });
+  const needsKey = providers.some(
+    (provider) => provider.name === "VirusTotal" && !provider.configured,
+  );
 
   const tabs = useMemo(() => (report ? tabsFor(report) : []), [report]);
   const verdict = report?.verdict ?? "unknown";
@@ -154,7 +193,7 @@ export function App() {
         </nav>
 
         <div className="providers">
-          {service?.providers.map((provider) => (
+          {providers.map((provider) => (
             <span
               className="provider"
               key={provider.name}
@@ -164,6 +203,17 @@ export function App() {
               {provider.name}
             </span>
           ))}
+          <button
+            className="keys-toggle"
+            type="button"
+            aria-expanded={view === "triage" && (keysOpen || needsKey)}
+            onClick={() => {
+              setKeysOpen(view === "matrix" || !keysOpen);
+              setView("triage");
+            }}
+          >
+            API keys
+          </button>
         </div>
       </header>
 
@@ -178,6 +228,8 @@ export function App() {
       ) : (
         <div className="workspace">
           <main className="main">
+            {(keysOpen || needsKey) && <KeyPanel saved={savedKeys} onSave={updateKeys} />}
+
             <SearchBar value={query} busy={busy} onChange={setQuery} onSubmit={runLookup} />
 
           {busy && <p className="scanning">querying providers</p>}
@@ -265,7 +317,8 @@ export function App() {
             entries={entries}
             current={report?.indicator ?? null}
             onSelect={runLookup}
-            onClear={clearHistory}
+            onExport={exportTrail}
+            onClear={() => setEntries([])}
           />
         </div>
       )}

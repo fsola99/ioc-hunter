@@ -9,7 +9,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import get_settings
-from .dependencies import SESSION_COOKIE
 from .errors import ProviderError
 from .ioc import UnrecognizedIoCError
 from .routers import attack, health, lookup
@@ -35,26 +34,13 @@ settings = get_settings()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
-    allow_credentials=True,
-    allow_methods=["GET", "DELETE"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
 app.include_router(health.router)
 app.include_router(lookup.router)
 app.include_router(attack.router)
-
-
-@app.middleware("http")
-async def attach_session_cookie(request: Request, call_next):
-    """Ensure every response carries the session cookie its history is keyed by."""
-    response = await call_next(request)
-    minted = getattr(request.state, "session_id", None)
-    if minted and SESSION_COOKIE not in request.cookies:
-        response.set_cookie(
-            SESSION_COOKIE, minted, httponly=True, samesite="lax", max_age=60 * 60 * 24 * 7
-        )
-    return response
 
 
 @app.exception_handler(UnrecognizedIoCError)

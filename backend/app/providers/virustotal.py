@@ -85,7 +85,7 @@ class VirusTotalClient:
     async def _get(self, path: str, params: dict[str, str | int] | None = None) -> dict:
         if not self._api_key:
             raise ProviderNotConfigured(
-                "No VirusTotal API key is configured. Set VT_API_KEY in your .env file.",
+                "Lookups need a VirusTotal API key. Add yours to continue.",
                 provider="VirusTotal",
             )
         if self._client is None:
@@ -110,7 +110,7 @@ class VirusTotalClient:
             )
         if response.status_code in (401, 403):
             raise ProviderAuthError(
-                "VirusTotal rejected the API key. Check VT_API_KEY in your .env file.",
+                "VirusTotal rejected the API key. Check it and save it again.",
                 provider="VirusTotal",
             )
         if response.status_code == 429:
@@ -131,7 +131,7 @@ class VirusTotalClient:
 
         Raises:
             IndicatorNotFound: If VirusTotal has no record of the indicator.
-            ProviderAuthError: If the configured credential was rejected.
+            ProviderAuthError: If the credential was rejected.
             ProviderQuotaExceeded: If the account's rate limit is exhausted.
             ProviderUnavailable: If VirusTotal could not be reached.
         """

@@ -4,14 +4,20 @@ import respx
 from fastapi.testclient import TestClient
 
 from app.config import Settings, get_settings
-from app.dependencies import get_history, get_service
+from app.dependencies import get_service
 from app.main import app
-from app.services.history import HistoryStore
 from app.services.intel import IntelService
 
-from .conftest import BEHAVIOUR_SUMMARY, DOMAIN_ATTRIBUTES, FILE_ATTRIBUTES, MITRE_TREES
+from .conftest import (
+    BEHAVIOUR_SUMMARY,
+    DOMAIN_ATTRIBUTES,
+    FILE_ATTRIBUTES,
+    IP_ATTRIBUTES,
+    MITRE_TREES,
+)
 
 VT = "https://www.virustotal.com/api/v3"
+ABUSEIPDB = "https://api.abuseipdb.com/api/v2"
 EICAR_MD5 = "44d88612fea8a8f36de82e1278abb02f"
 
 
@@ -30,12 +36,22 @@ def settings() -> Settings:
 
 @pytest.fixture
 def client(settings) -> TestClient:
-    """A client whose service and history are isolated to a single test."""
+    """A client whose service is isolated to a single test."""
     service = IntelService(settings)
-    history = HistoryStore()
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_service] = lambda: service
-    app.dependency_overrides[get_history] = lambda: history
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def keyless_client() -> TestClient:
+    """A client of a server that holds no provider keys of its own."""
+    settings = make_settings(cache_ttl_seconds=300)
+    service = IntelService(settings)
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_service] = lambda: service
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
@@ -59,11 +75,12 @@ class TestHealthEndpoint:
         providers = {p["name"]: p for p in client.get("/api/health").json()["providers"]}
         assert providers["AbuseIPDB"]["configured"] is False
 
-    def test_a_service_without_a_virustotal_key_reports_itself_degraded(self):
-        app.dependency_overrides[get_settings] = lambda: make_settings()
-        with TestClient(app) as unconfigured:
-            assert unconfigured.get("/api/health").json()["status"] == "degraded"
-        app.dependency_overrides.clear()
+    def test_a_service_without_keys_of_its_own_is_healthy(self, keyless_client):
+        assert keyless_client.get("/api/health").json()["status"] == "ok"
+
+    def test_virustotal_is_reported_as_unconfigured_without_a_server_key(self, keyless_client):
+        providers = {p["name"]: p for p in keyless_client.get("/api/health").json()["providers"]}
+        assert providers["VirusTotal"]["configured"] is False
 
 
 class TestLookupEndpoint:
@@ -131,10 +148,10 @@ class TestLookupEndpoint:
         assert "4 lookups per minute" in detail
 
     @respx.mock
-    def test_a_rejected_credential_names_the_setting_to_fix(self, client):
+    def test_a_rejected_credential_asks_the_caller_to_check_their_key(self, client):
         respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=httpx.Response(401, json={}))
         detail = client.get("/api/lookup", params={"indicator": EICAR_MD5}).json()["detail"]
-        assert "VT_API_KEY" in detail
+        assert detail == "VirusTotal rejected the API key. Check it and save it again."
 
     @respx.mock
     def test_an_unreachable_provider_returns_bad_gateway(self, client):
@@ -146,14 +163,112 @@ class TestLookupEndpoint:
         response = client.get("/api/lookup", params={"indicator": "hello world"})
         assert response.status_code == 422
 
-    def test_a_missing_virustotal_key_returns_service_unavailable(self):
-        unconfigured = make_settings()
-        app.dependency_overrides[get_settings] = lambda: unconfigured
-        app.dependency_overrides[get_service] = lambda: IntelService(unconfigured)
-        with TestClient(app) as test_client:
-            response = test_client.get("/api/lookup", params={"indicator": EICAR_MD5})
-        app.dependency_overrides.clear()
-        assert response.status_code == 503
+    @respx.mock
+    def test_a_rejected_credential_returns_unauthorized(self, client):
+        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=httpx.Response(401, json={}))
+        response = client.get("/api/lookup", params={"indicator": EICAR_MD5})
+        assert response.status_code == 401
+
+    def test_a_missing_virustotal_key_returns_unauthorized(self, keyless_client):
+        response = keyless_client.get("/api/lookup", params={"indicator": EICAR_MD5})
+        assert response.status_code == 401
+
+
+class TestCallerSuppliedKeys:
+    """Contract of the `X-VirusTotal-Key` and `X-AbuseIPDB-Key` request headers."""
+
+    def sent_virustotal_key(self, client: TestClient, headers: dict[str, str]) -> str:
+        """Return the key VirusTotal receives when a lookup carries `headers`."""
+        route = respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
+        client.get("/api/lookup", params={"indicator": EICAR_MD5}, headers=headers)
+        return route.calls.last.request.headers["x-apikey"]
+
+    @respx.mock
+    def test_virustotal_is_queried_with_the_key_the_caller_sent(self, keyless_client):
+        assert self.sent_virustotal_key(keyless_client, {"X-VirusTotal-Key": "mine"}) == "mine"
+
+    @respx.mock
+    def test_a_caller_key_takes_precedence_over_the_server_key(self, client):
+        assert self.sent_virustotal_key(client, {"X-VirusTotal-Key": "mine"}) == "mine"
+
+    @respx.mock
+    def test_surrounding_whitespace_is_trimmed_from_a_caller_key(self, keyless_client):
+        assert self.sent_virustotal_key(keyless_client, {"X-VirusTotal-Key": " mine "}) == "mine"
+
+    @respx.mock
+    def test_a_blank_caller_key_falls_back_to_the_server_key(self, client):
+        assert self.sent_virustotal_key(client, {"X-VirusTotal-Key": "  "}) == "test-key"
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            b"has space",
+            b"has-dash",
+            "contrase\u00f1a".encode(),  # non-ASCII
+        ],
+    )
+    def test_a_malformed_key_returns_unauthorized(self, keyless_client, key):
+        response = keyless_client.get(
+            "/api/lookup", params={"indicator": EICAR_MD5}, headers={"X-VirusTotal-Key": key}
+        )
+        assert response.status_code == 401
+
+    def test_a_malformed_abuseipdb_key_names_its_provider(self, keyless_client):
+        response = keyless_client.get(
+            "/api/lookup",
+            params={"indicator": "8.8.8.8"},
+            headers={"X-VirusTotal-Key": "mine", "X-AbuseIPDB-Key": "not a key"},
+        )
+        assert response.json()["provider"] == "AbuseIPDB"
+
+    @respx.mock
+    def test_abuseipdb_is_queried_with_the_key_the_caller_sent(self, keyless_client):
+        respx.get(f"{VT}/ip_addresses/8.8.8.8").mock(return_value=vt_object(IP_ATTRIBUTES))
+        route = respx.get(f"{ABUSEIPDB}/check").mock(
+            return_value=httpx.Response(200, json={"data": {"abuseConfidenceScore": 7}})
+        )
+        keyless_client.get(
+            "/api/lookup",
+            params={"indicator": "8.8.8.8"},
+            headers={"X-VirusTotal-Key": "mine", "X-AbuseIPDB-Key": "abuse"},
+        )
+        assert route.calls.last.request.headers["key"] == "abuse"
+
+    @respx.mock
+    def test_an_ip_report_without_an_abuseipdb_key_omits_its_section(self, keyless_client):
+        respx.get(f"{VT}/ip_addresses/8.8.8.8").mock(return_value=vt_object(IP_ATTRIBUTES))
+        body = keyless_client.get(
+            "/api/lookup", params={"indicator": "8.8.8.8"}, headers={"X-VirusTotal-Key": "mine"}
+        ).json()
+        assert body["detail"]["abuseipdb"] is None
+
+    @respx.mock
+    def test_a_report_fetched_with_one_key_is_fetched_again_for_another(self, keyless_client):
+        route = respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
+        for key in ("first", "second"):
+            keyless_client.get(
+                "/api/lookup", params={"indicator": EICAR_MD5}, headers={"X-VirusTotal-Key": key}
+            )
+        assert [call.request.headers["x-apikey"] for call in route.calls] == ["first", "second"]
+
+    @respx.mock
+    def test_a_cached_report_still_requires_a_key(self, keyless_client):
+        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
+        keyless_client.get(
+            "/api/lookup", params={"indicator": EICAR_MD5}, headers={"X-VirusTotal-Key": "mine"}
+        )
+        response = keyless_client.get("/api/lookup", params={"indicator": EICAR_MD5})
+        assert response.status_code == 401
+
+    @respx.mock
+    def test_relations_are_queried_with_the_key_the_caller_sent(self, keyless_client):
+        route = respx.get(f"{VT}/files/{EICAR_MD5}/contacted_domains").mock(
+            return_value=httpx.Response(200, json={"data": []})
+        )
+        keyless_client.get(
+            "/api/relations", params={"indicator": EICAR_MD5}, headers={"X-VirusTotal-Key": "mine"}
+        )
+        assert route.calls.last.request.headers["x-apikey"] == "mine"
 
 
 class TestBehaviourEndpoint:
@@ -181,6 +296,29 @@ class TestBehaviourEndpoint:
         body = client.get("/api/behaviour", params={"indicator": EICAR_MD5}).json()
         technique = body["mitre"][0]["tactics"][0]["techniques"][0]
         assert technique["mitigations"]
+
+    @respx.mock
+    def test_a_file_without_attack_trees_still_returns_its_behaviour(self, client):
+        respx.get(f"{VT}/files/{EICAR_MD5}/behaviour_summary").mock(
+            return_value=httpx.Response(200, json={"data": BEHAVIOUR_SUMMARY})
+        )
+        respx.get(f"{VT}/files/{EICAR_MD5}/behaviour_mitre_trees").mock(
+            return_value=httpx.Response(404, json={})
+        )
+        response = client.get("/api/behaviour", params={"indicator": EICAR_MD5})
+        assert response.json()["services_started"] == ["WinDefend"]
+
+    @respx.mock
+    def test_an_exhausted_quota_is_reported_instead_of_an_empty_behaviour(self, client):
+        respx.get(url__startswith=f"{VT}/files/{EICAR_MD5}/").mock(
+            return_value=httpx.Response(429, json={})
+        )
+        response = client.get("/api/behaviour", params={"indicator": EICAR_MD5})
+        assert response.status_code == 429
+
+    def test_a_missing_key_is_reported_instead_of_an_empty_behaviour(self, keyless_client):
+        response = keyless_client.get("/api/behaviour", params={"indicator": EICAR_MD5})
+        assert response.status_code == 401
 
     def test_an_ip_address_is_rejected_as_having_no_sandbox_behaviour(self, client):
         response = client.get("/api/behaviour", params={"indicator": "8.8.8.8"})
@@ -225,65 +363,35 @@ class TestRelationsEndpoint:
         assert body["relation"] == "none"
 
 
-class TestHistoryEndpoint:
-    """Contract of `GET /api/history` and its companions."""
+class TestExportEndpoint:
+    """Contract of `POST /api/export.csv`."""
 
-    @respx.mock
-    def test_a_lookup_is_recorded_in_the_session_history(self, client):
-        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
-        client.get("/api/lookup", params={"indicator": EICAR_MD5})
-        assert client.get("/api/history").json()[0]["indicator"] == EICAR_MD5
+    @pytest.fixture
+    def report(self, client) -> dict:
+        """A file report exactly as the lookup endpoint returns it."""
+        with respx.mock:
+            respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
+            return client.get("/api/lookup", params={"indicator": EICAR_MD5}).json()
 
-    def test_a_fresh_session_has_an_empty_history(self, client):
-        assert client.get("/api/history").json() == []
-
-    @respx.mock
-    def test_clearing_reports_how_many_entries_were_removed(self, client):
-        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
-        client.get("/api/lookup", params={"indicator": EICAR_MD5})
-        assert client.delete("/api/history").json() == {"removed": 1}
-
-    @respx.mock
-    def test_a_cleared_history_reads_as_empty(self, client):
-        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
-        client.get("/api/lookup", params={"indicator": EICAR_MD5})
-        client.delete("/api/history")
-        assert client.get("/api/history").json() == []
-
-    @respx.mock
-    def test_the_export_is_served_as_a_csv_attachment(self, client):
-        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
-        client.get("/api/lookup", params={"indicator": EICAR_MD5})
-        response = client.get("/api/history/export.csv")
+    def test_the_export_is_served_as_a_csv_attachment(self, client, report):
+        response = client.post("/api/export.csv", json=[report])
         assert response.headers["content-disposition"] == (
             'attachment; filename="ioc-hunter-export.csv"'
         )
 
-    @respx.mock
-    def test_the_export_contains_a_row_for_each_looked_up_indicator(self, client):
-        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
-        client.get("/api/lookup", params={"indicator": EICAR_MD5})
-        assert EICAR_MD5 in client.get("/api/history/export.csv").text
+    def test_a_looked_up_report_is_exported_as_a_row(self, client, report):
+        rows = client.post("/api/export.csv", json=[report]).text.splitlines()
+        assert rows[1].startswith(f"{EICAR_MD5},md5,malicious")
 
-    def test_exporting_an_empty_history_returns_not_found(self, client):
-        assert client.get("/api/history/export.csv").status_code == 404
+    def test_fifty_reports_are_exported_together(self, client, report):
+        rows = client.post("/api/export.csv", json=[report] * 50).text.splitlines()
+        assert len(rows) == 51
 
+    def test_more_than_fifty_reports_are_rejected(self, client, report):
+        assert client.post("/api/export.csv", json=[report] * 51).status_code == 422
 
-class TestSessionIsolation:
-    """Contract of the session cookie that history is keyed by."""
-
-    @respx.mock
-    def test_a_first_request_is_issued_a_session_cookie(self, client):
-        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
-        response = client.get("/api/lookup", params={"indicator": EICAR_MD5})
-        assert "ioc_hunter_session" in response.cookies
-
-    @respx.mock
-    def test_a_different_session_does_not_see_another_session_history(self, client, settings):
-        respx.get(f"{VT}/files/{EICAR_MD5}").mock(return_value=vt_object(FILE_ATTRIBUTES))
-        client.get("/api/lookup", params={"indicator": EICAR_MD5})
-        with TestClient(app) as other:
-            assert other.get("/api/history").json() == []
+    def test_an_empty_export_is_rejected(self, client):
+        assert client.post("/api/export.csv", json=[]).status_code == 422
 
 
 class TestClassifyEndpoint:

@@ -1,3 +1,4 @@
+import type { ProviderKeys } from "./keys";
 import type {
   AttackMatrix,
   AttackTechniqueDetail,
@@ -30,25 +31,32 @@ export class ApiError extends Error {
     return this.status === 404;
   }
 
-  /** Whether the service is missing a credential it needs. */
-  get isUnconfigured(): boolean {
-    return this.status === 503;
+  /** Whether the lookup needs a valid provider key from the caller. */
+  get isKeyProblem(): boolean {
+    return this.status === 401;
   }
 }
 
-async function request<T>(path: string, params?: Record<string, string>): Promise<T> {
+async function request<T>(
+  path: string,
+  params?: Record<string, string>,
+  headers?: Record<string, string>,
+): Promise<T> {
   const query = params ? `?${new URLSearchParams(params)}` : "";
+  const response = await send(`${path}${query}`, { headers });
+  return (await response.json()) as T;
+}
+
+async function send(path: string, init: RequestInit): Promise<Response> {
   let response: Response;
 
   try {
-    response = await fetch(`/api${path}${query}`, { credentials: "same-origin" });
+    response = await fetch(`/api${path}`, init);
   } catch {
     throw new ApiError("Cannot reach the IoC Hunter API. Is the backend running?", 0);
   }
 
-  if (response.ok) {
-    return (await response.json()) as T;
-  }
+  if (response.ok) return response;
 
   let detail = `Request failed with status ${response.status}.`;
   let provider: string | null = null;
@@ -63,29 +71,31 @@ async function request<T>(path: string, params?: Record<string, string>): Promis
   throw new ApiError(detail, response.status, provider);
 }
 
+function keyHeaders(keys: ProviderKeys): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (keys.virustotal) headers["X-VirusTotal-Key"] = keys.virustotal;
+  if (keys.abuseipdb) headers["X-AbuseIPDB-Key"] = keys.abuseipdb;
+  return headers;
+}
+
 /** Report how the service interprets `indicator`, without querying any provider. */
 export function classify(indicator: string): Promise<ClassificationResult> {
   return request<ClassificationResult>("/classify", { indicator });
 }
 
 /** Fetch the threat intelligence report for `indicator`. */
-export function lookup(indicator: string): Promise<Report> {
-  return request<Report>("/lookup", { indicator });
+export function lookup(indicator: string, keys: ProviderKeys): Promise<Report> {
+  return request<Report>("/lookup", { indicator }, keyHeaders(keys));
 }
 
 /** Fetch sandbox behaviour and ATT&CK coverage for the file `indicator`. */
-export function behaviour(indicator: string): Promise<BehaviourReport> {
-  return request<BehaviourReport>("/behaviour", { indicator });
+export function behaviour(indicator: string, keys: ProviderKeys): Promise<BehaviourReport> {
+  return request<BehaviourReport>("/behaviour", { indicator }, keyHeaders(keys));
 }
 
 /** Fetch indicators connected to `indicator`. */
-export function relations(indicator: string): Promise<RelationsReport> {
-  return request<RelationsReport>("/relations", { indicator });
-}
-
-/** Fetch this session's recorded lookups, most recent first. */
-export function history(): Promise<Report[]> {
-  return request<Report[]>("/history");
+export function relations(indicator: string, keys: ProviderKeys): Promise<RelationsReport> {
+  return request<RelationsReport>("/relations", { indicator }, keyHeaders(keys));
 }
 
 /** Fetch service version and provider availability. */
@@ -93,13 +103,15 @@ export function status(): Promise<ServiceStatus> {
   return request<ServiceStatus>("/health");
 }
 
-/** Discard this session's recorded lookups. */
-export async function clearHistory(): Promise<void> {
-  await fetch("/api/history", { method: "DELETE", credentials: "same-origin" });
+/** Fetch `reports` as a CSV file, one row per indicator. */
+export async function exportCsv(reports: Report[]): Promise<Blob> {
+  const response = await send("/export.csv", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(reports),
+  });
+  return response.blob();
 }
-
-/** The URL that downloads this session's lookups as CSV. */
-export const exportUrl = "/api/history/export.csv";
 
 /** Fetch the ATT&CK matrix, optionally narrowed by text and platform. */
 export function attackMatrix(query = "", platform = ""): Promise<AttackMatrix> {

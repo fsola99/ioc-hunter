@@ -15,9 +15,9 @@ VERSION = "2.0.0"
 
 @router.get("/health", response_model=ServiceStatus)
 def health(settings: Annotated[Settings, Depends(get_settings)]) -> ServiceStatus:
-    """Report service version and which intelligence providers are usable."""
+    """Report service version and which providers callers can use without a key of their own."""
     return ServiceStatus(
-        status="ok" if settings.virustotal_configured else "degraded",
+        status="ok",
         version=VERSION,
         providers=[
             ProviderStatus(
@@ -26,7 +26,7 @@ def health(settings: Annotated[Settings, Depends(get_settings)]) -> ServiceStatu
                 detail=(
                     "Ready."
                     if settings.virustotal_configured
-                    else "Set VT_API_KEY in your .env file to enable lookups."
+                    else "Add your VirusTotal API key to run lookups."
                 ),
             ),
             ProviderStatus(
@@ -35,7 +35,7 @@ def health(settings: Annotated[Settings, Depends(get_settings)]) -> ServiceStatu
                 detail=(
                     "Ready. IP reports include reporting history."
                     if settings.abuseipdb_configured
-                    else "Optional. Set ABUSEIPDB_API_KEY to enrich IP reports."
+                    else "Optional. Add your AbuseIPDB API key to enrich IP reports."
                 ),
             ),
             ProviderStatus(

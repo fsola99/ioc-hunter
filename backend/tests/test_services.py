@@ -6,7 +6,6 @@ from app.ioc import classify
 from app.models import Report
 from app.services.cache import TTLCache
 from app.services.export import reports_to_csv
-from app.services.history import HistoryStore
 from app.services.attack import catalogue_size, mitigations_for
 from app.services.normalize import build_report
 
@@ -110,52 +109,6 @@ class TestTTLCache:
 
         await asyncio.gather(*(cache.get_or_fetch("k", fetch) for _ in range(5)))
         assert len(calls) == 1
-
-
-class TestHistoryStore:
-    """Contract of `app.services.history.HistoryStore`."""
-
-    def test_a_recorded_report_is_returned_for_its_session(self, ip_attributes):
-        store = HistoryStore()
-        store.record("session-a", report_for("8.8.8.8", ip_attributes))
-        assert [item.indicator for item in store.list("session-a")] == ["8.8.8.8"]
-
-    def test_the_most_recent_lookup_is_listed_first(self, ip_attributes, domain_attributes):
-        store = HistoryStore()
-        store.record("s", report_for("8.8.8.8", ip_attributes))
-        store.record("s", report_for("example.com", domain_attributes))
-        assert store.list("s")[0].indicator == "example.com"
-
-    def test_repeating_a_lookup_keeps_one_entry_for_that_indicator(self, ip_attributes):
-        store = HistoryStore()
-        store.record("s", report_for("8.8.8.8", ip_attributes))
-        store.record("s", report_for("8.8.8.8", ip_attributes))
-        assert len(store.list("s")) == 1
-
-    def test_one_session_does_not_see_another_session_lookups(self, ip_attributes):
-        store = HistoryStore()
-        store.record("session-a", report_for("8.8.8.8", ip_attributes))
-        assert store.list("session-b") == []
-
-    def test_an_unused_session_starts_empty(self):
-        assert HistoryStore().list("fresh") == []
-
-    def test_clearing_reports_how_many_entries_were_removed(self, ip_attributes):
-        store = HistoryStore()
-        store.record("s", report_for("8.8.8.8", ip_attributes))
-        assert store.clear("s") == 1
-
-    def test_clearing_empties_the_session(self, ip_attributes):
-        store = HistoryStore()
-        store.record("s", report_for("8.8.8.8", ip_attributes))
-        store.clear("s")
-        assert store.list("s") == []
-
-    def test_a_session_holds_no_more_than_its_configured_maximum(self, ip_attributes):
-        store = HistoryStore(max_per_session=2)
-        for octet in range(4):
-            store.record("s", report_for(f"8.8.8.{octet}", ip_attributes))
-        assert len(store.list("s")) == 2
 
 
 class TestReportsToCsv:
