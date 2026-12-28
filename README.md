@@ -21,7 +21,7 @@ whatever type it was.
   matched against MITRE's own technique-to-mitigation data, so the report says what to *do* about a
   finding, not only what happened.
 - **Browses the ATT&CK matrix offline.** The whole Enterprise matrix ships with the app — 15 tactics,
-  222 techniques and 475 sub-techniques — filterable by platform and searchable by name, with no
+  227 techniques and 479 sub-techniques — filterable by platform and searchable by name, with no
   network call. A technique observed in a triage is one click from its place in the matrix.
 - **Pivots between indicators.** Contacted domains and passive DNS resolutions are one click from
   becoming the next lookup.
@@ -161,7 +161,7 @@ after an ATT&CK release:
 
 ```bash
 python tools/refresh_attack_data.py                    # current release
-python tools/refresh_attack_data.py --version v18.0    # pin a release
+python tools/refresh_attack_data.py --version 18.0     # pin a release
 ```
 
 The tool resolves technique-to-mitigation relationships, orders tactics as the matrix presents them,
