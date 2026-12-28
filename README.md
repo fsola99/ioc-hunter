@@ -4,7 +4,7 @@ Threat intelligence triage for the four things that actually land in a ticket: *
 addresses, domains and URLs**. Paste an indicator — defanged or not — and get one report shape back,
 whatever type it was.
 
-`FastAPI` · `React` · `TypeScript` · `Docker` · `VirusTotal` · `AbuseIPDB` · `MITRE ATT&CK` · 236 tests
+`FastAPI` · `React` · `TypeScript` · `Docker` · `VirusTotal` · `AbuseIPDB` · `MITRE ATT&CK` · 238 tests
 
 ![IoC Hunter showing a malicious verdict](docs/screenshot-malicious.png)
 
@@ -114,7 +114,7 @@ ignored there.
 
 ## API
 
-Interactive docs are at `/docs`. Indicators are passed as a query parameter, so URLs need no
+Interactive docs are at `/api/docs`. Indicators are passed as a query parameter, so URLs need no
 escaping.
 
 | Endpoint | Purpose |
@@ -152,7 +152,7 @@ id, name, tactics, platforms, mitigations, description and link.
 cd backend && pytest
 ```
 
-236 tests. Upstream responses are mocked with `respx`, so the suite runs offline.
+238 tests. Upstream responses are mocked with `respx`, so the suite runs offline.
 
 ## Refreshing the ATT&CK data
 
