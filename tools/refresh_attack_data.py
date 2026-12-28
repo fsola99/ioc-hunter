@@ -6,7 +6,7 @@ holding the ordered tactics, every technique and sub-technique with its
 description and platforms, and the mitigations ATT&CK recommends against each one.
 
 Usage:
-    python tools/refresh_attack_data.py [--version v18.0] [--output PATH]
+    python tools/refresh_attack_data.py [--version 18.0] [--output PATH]
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def fetch_bundle(version: str | None) -> dict:
     """Download the Enterprise ATT&CK STIX bundle.
 
     Args:
-        version: An ATT&CK release such as `v18.0`, or `None` for the current one.
+        version: An ATT&CK release such as `18.0`, or `None` for the current one.
 
     Returns:
         The parsed STIX bundle.
@@ -94,7 +94,15 @@ def collapse(text: str | None, limit: int = 1200) -> str:
     return f"{flattened[: limit - 1].rstrip()}…"
 
 
-def build_catalogue(bundle: dict, version: str | None) -> dict:
+def release_of(bundle: dict) -> str:
+    """Return the ATT&CK release number `bundle` declares, or `unknown` when it declares none."""
+    for stix_object in bundle.get("objects", []):
+        if stix_object.get("type") == "x-mitre-collection":
+            return stix_object.get("x_mitre_version", "unknown")
+    return "unknown"
+
+
+def build_catalogue(bundle: dict) -> dict:
     """Assemble the catalogue the service reads from a STIX `bundle`."""
     tactics_by_ref: dict[str, dict] = {}
     tactics_by_shortname: dict[str, str] = {}
@@ -179,7 +187,7 @@ def build_catalogue(bundle: dict, version: str | None) -> dict:
     ordered_tactics = [tactics_by_ref[ref] for ref in ordered_refs]
 
     return {
-        "version": version or "latest",
+        "version": release_of(bundle),
         "generated_at": datetime.now(tz=UTC).isoformat(timespec="seconds"),
         "tactics": ordered_tactics,
         "techniques": [techniques[key] for key in sorted(techniques)],
@@ -188,13 +196,13 @@ def build_catalogue(bundle: dict, version: str | None) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", help="ATT&CK release to pin, such as v18.0.")
+    parser.add_argument("--version", help="ATT&CK release to pin, such as 18.0.")
     parser.add_argument(
         "--output", type=Path, default=DEFAULT_OUTPUT, help="Where to write the catalogue."
     )
     args = parser.parse_args()
 
-    catalogue = build_catalogue(fetch_bundle(args.version), args.version)
+    catalogue = build_catalogue(fetch_bundle(args.version))
     if not catalogue["techniques"]:
         raise SystemExit("The bundle yielded no techniques.")
 
@@ -209,7 +217,7 @@ def main() -> None:
     size_mb = args.output.stat().st_size / 1_048_576
 
     print(
-        f"Wrote {len(catalogue['tactics'])} tactics, "
+        f"Wrote ATT&CK {catalogue['version']}: {len(catalogue['tactics'])} tactics, "
         f"{len(techniques) - subtechniques} techniques, "
         f"{subtechniques} sub-techniques "
         f"({mitigated} with mitigations) to {args.output} [{size_mb:.1f} MB]",
