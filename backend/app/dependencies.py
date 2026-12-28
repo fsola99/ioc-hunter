@@ -1,24 +1,16 @@
 from __future__ import annotations
 
-import uuid
 from typing import Annotated
 
-from fastapi import Depends, Query, Request
+from fastapi import Depends, Header, Query
 
 from .config import Settings, get_settings
+from .credentials import Credentials
+from .errors import ProviderAuthError
 from .ioc import ClassifiedIoC, classify
-from .services.history import HistoryStore
 from .services.intel import IntelService
 
-SESSION_COOKIE = "ioc_hunter_session"
-
-_history = HistoryStore()
 _service: IntelService | None = None
-
-
-def get_history() -> HistoryStore:
-    """Return the process-wide lookup history store."""
-    return _history
 
 
 def get_service(settings: Annotated[Settings, Depends(get_settings)]) -> IntelService:
@@ -29,16 +21,30 @@ def get_service(settings: Annotated[Settings, Depends(get_settings)]) -> IntelSe
     return _service
 
 
-def get_session_id(request: Request) -> str:
-    """Return the caller's session id, minting one when the request carries none.
+def get_credentials(
+    settings: Annotated[Settings, Depends(get_settings)],
+    x_virustotal_key: Annotated[str, Header(description="Your VirusTotal API key.")] = "",
+    x_abuseipdb_key: Annotated[str, Header(description="Your AbuseIPDB API key.")] = "",
+) -> Credentials:
+    """Return the provider keys for this request, preferring the caller's over the server's.
 
-    The value is echoed back as a cookie by the response middleware.
+    Raises:
+        ProviderAuthError: If a supplied key holds characters no provider key uses.
     """
-    existing = request.cookies.get(SESSION_COOKIE)
-    if existing:
-        return existing
-    minted = request.state.session_id = uuid.uuid4().hex
-    return minted
+    return Credentials(
+        virustotal=_supplied_key(x_virustotal_key, "VirusTotal") or settings.virustotal_api_key,
+        abuseipdb=_supplied_key(x_abuseipdb_key, "AbuseIPDB") or settings.abuseipdb_api_key,
+    )
+
+
+def _supplied_key(value: str, provider: str) -> str:
+    key = value.strip()
+    if key and not (key.isascii() and key.isalnum()):
+        raise ProviderAuthError(
+            f"That does not look like a {provider} API key. Copy it again from your account page.",
+            provider=provider,
+        )
+    return key
 
 
 def get_indicator(
@@ -60,6 +66,5 @@ def get_indicator(
 
 
 ServiceDep = Annotated[IntelService, Depends(get_service)]
-HistoryDep = Annotated[HistoryStore, Depends(get_history)]
-SessionDep = Annotated[str, Depends(get_session_id)]
+CredentialsDep = Annotated[Credentials, Depends(get_credentials)]
 IndicatorDep = Annotated[ClassifiedIoC, Depends(get_indicator)]

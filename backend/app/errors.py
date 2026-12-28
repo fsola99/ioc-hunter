@@ -16,13 +16,13 @@ class ProviderError(Exception):
 class ProviderNotConfigured(ProviderError):
     """Raised when a lookup needs a credential that was never supplied."""
 
-    status_code = 503
+    status_code = 401
 
 
 class ProviderAuthError(ProviderError):
-    """Raised when a provider rejects the configured credential."""
+    """Raised when a provider rejects the credential it was sent."""
 
-    status_code = 502
+    status_code = 401
 
 
 class IndicatorNotFound(ProviderError):

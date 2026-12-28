@@ -1,4 +1,3 @@
-import { exportUrl } from "../api";
 import { truncate } from "../format";
 import type { Report } from "../types";
 
@@ -6,11 +5,12 @@ interface Props {
   entries: Report[];
   current: string | null;
   onSelect: (indicator: string) => void;
+  onExport: () => void;
   onClear: () => void;
 }
 
 /** This session's lookups, kept as a trail the analyst can step back through. */
-export function HistoryRail({ entries, current, onSelect, onClear }: Props) {
+export function HistoryRail({ entries, current, onSelect, onExport, onClear }: Props) {
   return (
     <aside className="rail">
       <div className="rail-head">
@@ -25,9 +25,9 @@ export function HistoryRail({ entries, current, onSelect, onClear }: Props) {
       ) : (
         <>
           <div className="rail-actions">
-            <a href={exportUrl} download>
+            <button type="button" onClick={onExport}>
               Export CSV
-            </a>
+            </button>
             <button type="button" onClick={onClear}>
               Clear
             </button>

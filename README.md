@@ -4,7 +4,7 @@ Threat intelligence triage for the four things that actually land in a ticket: *
 addresses, domains and URLs**. Paste an indicator — defanged or not — and get one report shape back,
 whatever type it was.
 
-`FastAPI` · `React` · `TypeScript` · `Docker` · `VirusTotal` · `AbuseIPDB` · `MITRE ATT&CK` · 221 tests
+`FastAPI` · `React` · `TypeScript` · `Docker` · `VirusTotal` · `AbuseIPDB` · `MITRE ATT&CK` · 236 tests
 
 ![IoC Hunter showing a malicious verdict](docs/screenshot-malicious.png)
 
@@ -25,6 +25,8 @@ whatever type it was.
   network call. A technique observed in a triage is one click from its place in the matrix.
 - **Pivots between indicators.** Contacted domains and passive DNS resolutions are one click from
   becoming the next lookup.
+- **Bring your own keys.** Each visitor uses their own VirusTotal and AbuseIPDB keys, entered in the
+  interface.
 - **Exports.** The session's lookups, or the entire ATT&CK catalogue, as CSV.
 
 ## Rate limits, and why the UI is shaped this way
@@ -40,13 +42,26 @@ design:
 | Repeat a lookup within the cache window | 0 |
 
 A primary lookup is always exactly one request. The heavier panels load on demand, and responses are
-cached in-process (15 minutes by default), so re-opening an indicator from the session trail costs
-nothing. When the quota does run out the API returns 429 and the interface says so plainly.
+cached in-process per key (15 minutes by default), so re-opening an indicator from the session trail
+usually costs nothing. On Vercel each function instance has its own cache, so a repeat can
+occasionally cost a request. When the quota does run out the API returns 429 and the interface says so plainly.
+
+## API keys
+
+You need a free [VirusTotal API key](https://www.virustotal.com/gui/my-apikey). An optional
+[AbuseIPDB key](https://www.abuseipdb.com/account/api) adds reporting history to IP reports. Enter
+them under **API keys** in the interface.
+
+IoC Hunter is a wrapper that presents the providers' data more clearly, and it uses your keys for
+nothing else. They stay in your browser — until the tab closes, or longer if you tick *Remember on
+this device* — and travel with each lookup as the `X-VirusTotal-Key` and `X-AbuseIPDB-Key` headers.
+The server passes them to the provider and neither stores nor logs them. Cached responses are scoped
+to the key that fetched them.
 
 ## Running it
 
-You need a free [VirusTotal API key](https://www.virustotal.com/gui/my-apikey). An optional
-[AbuseIPDB key](https://www.abuseipdb.com/account/api) adds reporting history to IP reports.
+When you host it for yourself you can keep the keys on the server instead. The server's keys serve
+any request that arrives without its own, so do this only where you trust everyone who can reach it:
 
 ```bash
 cp .env.example .env
@@ -85,6 +100,18 @@ The dev server proxies `/api` to the backend, so open <http://localhost:5173>.
 To serve everything from the backend alone, build the frontend first (`npm run build`); the API then
 serves `frontend/dist` at the root.
 
+### Vercel
+
+`vercel.json` deploys the frontend and the API as two services of one project, on one domain:
+
+```bash
+npx vercel link
+npx vercel deploy --prod
+```
+
+A Vercel deployment always runs on its visitors' keys: `VT_API_KEY` and `ABUSEIPDB_API_KEY` are
+ignored there.
+
 ## API
 
 Interactive docs are at `/docs`. Indicators are passed as a query parameter, so URLs need no
@@ -96,16 +123,13 @@ escaping.
 | `GET /api/lookup?indicator=` | The normalised report |
 | `GET /api/behaviour?indicator=` | Sandbox activity and ATT&CK coverage, for file hashes |
 | `GET /api/relations?indicator=` | Connected indicators |
-| `GET /api/history` | This session's lookups |
-| `GET /api/history/export.csv` | This session's lookups as CSV |
-| `DELETE /api/history` | Discard this session's lookups |
-| `GET /api/health` | Service version and provider availability |
+| `POST /api/export.csv` | Up to 50 reports, sent as JSON, as CSV |
+| `GET /api/health` | Service version and the providers usable without a key of your own |
 | `GET /api/attack/matrix?q=&platform=` | The ATT&CK matrix, optionally filtered |
 | `GET /api/attack/techniques/{id}` | One technique with its sub-techniques and parent |
 | `GET /api/attack/export.csv` | The whole ATT&CK catalogue as CSV |
 
-History is keyed to a session cookie, so one browser's lookups stay separate from another's. The
-ATT&CK endpoints read the bundled catalogue and never call out to a provider, so they cost no quota.
+The session trail lives in the browser tab. The ATT&CK endpoints read the bundled catalogue and never call out to a provider, so they cost no quota.
 
 ## The ATT&CK matrix
 
@@ -128,7 +152,7 @@ id, name, tactics, platforms, mitigations, description and link.
 cd backend && pytest
 ```
 
-221 tests. Upstream responses are mocked with `respx`, so the suite runs offline.
+236 tests. Upstream responses are mocked with `respx`, so the suite runs offline.
 
 ## Refreshing the ATT&CK data
 

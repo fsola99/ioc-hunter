@@ -4,22 +4,22 @@ version = "2.0.0"
 description = "Threat intelligence lookup service for hashes, IPs, domains and URLs."
 requires-python = ">=3.11"
 dependencies = [
-    "fastapi>=0.156",
-    "uvicorn[standard]>=0.54",
-    "httpx>=0.28.1",
-    "pydantic>=2.14",
-    "pydantic-settings>=2.16",
+    "fastapi>=0.169.1",
+    "uvicorn[standard]>=0.58",
+    "httpx>=0.29",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=9.1",
-    "pytest-asyncio>=1.4",
-    "respx>=0.23",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "respx>=0.23.1",
 ]
 
 [build-system]
-requires = ["setuptools>=84"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -30,4 +30,5 @@ app = ["data/*.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

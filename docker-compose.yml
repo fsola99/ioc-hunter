@@ -2,7 +2,7 @@ services:
   backend:
     build: ./backend
     environment:
-      VT_API_KEY: ${VT_API_KEY:?Set VT_API_KEY in your .env file}
+      VT_API_KEY: ${VT_API_KEY:-}
       ABUSEIPDB_API_KEY: ${ABUSEIPDB_API_KEY:-}
       CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-900}
     expose:

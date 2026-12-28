@@ -7,7 +7,7 @@ interface Props {
 function heading(error: ApiError): string {
   if (error.isNotFound) return "no record";
   if (error.isQuota) return "quota exhausted";
-  if (error.isUnconfigured) return "not configured";
+  if (error.isKeyProblem) return "api key needed";
   return "lookup failed";
 }
 
@@ -16,10 +16,10 @@ function guidance(error: ApiError): string | null {
     return "Nothing has been submitted for analysis under this indicator. Absence of a record is not a clean verdict.";
   }
   if (error.isQuota) {
-    return "Wait a minute and try again. Repeat lookups of the same indicator are served from cache and cost nothing.";
+    return "Wait a minute and try again. Recent lookups of the same indicator are usually served from cache and cost nothing.";
   }
-  if (error.isUnconfigured) {
-    return "Add your key to the .env file at the project root, then restart the backend.";
+  if (error.isKeyProblem) {
+    return "Open API keys at the top of the page to add or correct your key.";
   }
   return null;
 }
